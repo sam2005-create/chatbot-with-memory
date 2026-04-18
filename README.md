@@ -17,3 +17,6 @@ A Python CLI chatbot that stores conversations in SQLite and answers factual que
 ## Run
 ```bash
 python app.py
+```
+# Demo 
+https://drive.google.com/drive/folders/1p-P0C4HaQ6i0PUxffTQTY1YXcwwR0hBO?usp=sharing
