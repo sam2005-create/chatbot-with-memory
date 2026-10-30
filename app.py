@@ -1,26 +1,26 @@
 from database import create_table, insert_chat
 from chatbot import generate_response
 
-def main():
-    # setup database
-    create_table()
+QUIT_WORDS = ("exit", "quit", "bye")
 
+
+def main():
+    create_table()
     print("Chatbot with Memory (type 'exit' to quit)\n")
 
     while True:
-        user_input = input("You: ")
+        user_input = input("You: ").strip()
+        if not user_input:
+            continue
 
-        if user_input.lower() == "exit":
-            print("Goodbye!")
+        if user_input.lower() in QUIT_WORDS:
+            print("Bot: Goodbye!")
             break
 
-        # generate response
         response = generate_response(user_input)
+        print(f"Bot: {response}\n")
 
-        # print response
-        print("Bot:", response)
-
-        # store in database
+        # saved once here, so memory recall doesn't show duplicates
         insert_chat(user_input, response)
 
 

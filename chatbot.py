@@ -1,135 +1,128 @@
+import re
+from urllib.parse import quote
+
 import requests
-from database import get_last_messages, insert_chat, create_table
 
-# ─── Wikipedia Search ─────────────────────────────────────────────────────────
-def search_wikipedia(query: str) -> str | None:
-    """
-    Two-step Wikipedia lookup:
-      1. Search for the best matching article title.
-      2. Fetch its plain-English summary.
-    Returns the summary string, or None if nothing useful was found.
-    """
+from database import get_last_messages
+
+# Wikipedia asks API users to send a User-Agent that says who they are
+HEADERS = {"User-Agent": "chatbot-with-memory/1.0 (https://github.com/sam2005-create/chatbot-with-memory)"}
+
+SMALL_TALK = {
+    "hi": "Hi! Ask me something, or tell me about your day.",
+    "hello": "Hello! Ask me something, or tell me about your day.",
+    "hey": "Hey! What's up?",
+    "how are you": "I'm doing fine, thanks. What do you want to know?",
+    "what's up": "Not much, just waiting for a question.",
+    "whats up": "Not much, just waiting for a question.",
+    "thanks": "You're welcome!",
+    "thank you": "You're welcome!",
+    "who are you": "I'm a small chatbot. I remember what you tell me and I can look things up on Wikipedia.",
+    "what are you": "I'm a small chatbot. I remember what you tell me and I can look things up on Wikipedia.",
+}
+
+QUESTION_WORDS = ("who", "what", "when", "where", "which", "why", "how")
+LOOKUP_PREFIXES = ("tell me about", "define", "explain")
+MEMORY_PHRASES = ("what did i say", "what did i ask", "remind me", "earlier")
+
+
+def search_wikipedia(query):
+    """Finds the closest Wikipedia article and returns its summary, or None."""
     try:
-        # Step 1: find the best matching article title
-        search_url = "https://en.wikipedia.org/w/api.php"
-        search_params = {
-            "action": "query",
-            "list": "search",
-            "srsearch": query,
-            "format": "json",
-            "srlimit": 1,
-        }
-        search_resp = requests.get(search_url, params=search_params, timeout=5)
-        search_resp.raise_for_status()
-        results = search_resp.json().get("query", {}).get("search", [])
-
+        res = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={"action": "query", "list": "search", "srsearch": query,
+                    "format": "json", "srlimit": 1},
+            headers=HEADERS, timeout=5,
+        )
+        res.raise_for_status()
+        results = res.json().get("query", {}).get("search", [])
         if not results:
             return None
 
-        title = results[0]["title"]
-
-        # Step 2: fetch the plain-English summary for that title
-        summary_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{title.replace(' ', '_')}"
-        summary_resp = requests.get(summary_url, timeout=5)
-        summary_resp.raise_for_status()
-        data = summary_resp.json()
-
-        return data.get("extract")          # plain text summary
+        # titles can have spaces, slashes etc, so they need encoding for the URL
+        title = quote(results[0]["title"].replace(" ", "_"), safe="")
+        res = requests.get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{title}",
+                           headers=HEADERS, timeout=5)
+        res.raise_for_status()
+        return res.json().get("extract") or None
 
     except requests.RequestException as e:
         print(f"[Wikipedia error] {e}")
         return None
 
 
-# ─── DuckDuckGo Fallback ──────────────────────────────────────────────────────
-def search_duckduckgo(query: str) -> str | None:
-    """
-    Uses the DuckDuckGo Instant Answer API as a fallback.
-    Only returns a result if there is a non-empty AbstractText.
-    """
+def search_duckduckgo(query):
+    """Backup source: DuckDuckGo's instant answer API."""
     try:
-        url = "https://api.duckduckgo.com/"
-        params = {
-            "q": query,
-            "format": "json",
-            "no_html": "1",
-            "skip_disambig": "1",
-        }
-        resp = requests.get(url, params=params, timeout=5)
-        resp.raise_for_status()
-        data = resp.json()
-
-        return data.get("AbstractText") or None
+        res = requests.get(
+            "https://api.duckduckgo.com/",
+            params={"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"},
+            headers=HEADERS, timeout=5,
+        )
+        res.raise_for_status()
+        return res.json().get("AbstractText") or None
 
     except requests.RequestException as e:
         print(f"[DuckDuckGo error] {e}")
         return None
 
 
-# ─── Intent Detection ─────────────────────────────────────────────────────────
-KNOWLEDGE_TRIGGERS = ("who", "what", "when", "where", "which", "how")
-MEMORY_TRIGGERS    = ("what did i say", "what did i ask", "remind me", "earlier")
-
-def is_knowledge_question(text: str) -> bool:
-    lower = text.lower()
-    return any(lower.startswith(t) or f" {t} " in lower for t in KNOWLEDGE_TRIGGERS)
-
-def is_memory_question(text: str) -> bool:
-    lower = text.lower()
-    return any(phrase in lower for phrase in MEMORY_TRIGGERS)
+def normalise(text):
+    return " ".join(re.findall(r"[a-z0-9']+", text.lower()))
 
 
-# ─── Main Response Generator ──────────────────────────────────────────────────
-def generate_response(user_input: str) -> str:
-    """
-    Decides what kind of response to give, then saves the exchange to the DB.
-    """
+def starts_with_phrase(text, phrase):
+    return text == phrase or text.startswith(phrase + " ")
+
+
+def small_talk_reply(text):
+    text = normalise(text)
+    for phrase, reply in SMALL_TALK.items():
+        if starts_with_phrase(text, phrase):
+            return reply
+    return None
+
+
+def is_memory_question(text):
+    text = normalise(text)
+    return any(phrase in text for phrase in MEMORY_PHRASES)
+
+
+def knowledge_query(text):
+    """Returns what to search for if this looks like a factual question, else None."""
+    clean = normalise(text)
+    for prefix in LOOKUP_PREFIXES:
+        if starts_with_phrase(clean, prefix):
+            return clean[len(prefix):].strip() or None
+    if clean.split(" ")[0] in QUESTION_WORDS:
+        return text.strip().rstrip("?")
+    return None
+
+
+def recall_messages(limit=5):
+    # skip the "what did I say" questions themselves, they're not useful to repeat
+    rows = get_last_messages(limit=limit * 4)
+    said = [row[0] for row in rows if not is_memory_question(row[0])][:limit]
+    return list(reversed(said))  # oldest first, the order they were said
+
+
+def generate_response(user_input):
     user_input = user_input.strip()
 
-    # 1. Memory recall — "what did I say earlier?" etc.
     if is_memory_question(user_input):
-        history = get_last_messages(limit=5)
-        if history:
-            lines = [f"  • You: {row[0]}" for row in history]
-            response = "Here's what you said recently:\n" + "\n".join(lines)
-        else:
-            response = "I don't have any previous messages stored yet."
+        said = recall_messages()
+        if not said:
+            return "You haven't told me anything yet."
+        return "Here's what you said recently:\n" + "\n".join(f"  - {msg}" for msg in said)
 
-    # 2. Knowledge question — search Wikipedia then DuckDuckGo
-    elif is_knowledge_question(user_input):
-        # Pass the full original question as the search query.
-        # Wikipedia's search engine handles natural-language queries well.
-        query = user_input.rstrip("?").strip()
+    reply = small_talk_reply(user_input)
+    if reply:
+        return reply
 
-        result = search_wikipedia(query) or search_duckduckgo(query)
-        response = result if result else "I couldn't find a clear answer. Try rephrasing your question."
+    query = knowledge_query(user_input)
+    if query:
+        answer = search_wikipedia(query) or search_duckduckgo(query)
+        return answer or "I couldn't find a clear answer. Try asking it a different way."
 
-    # 3. Fallback — casual / conversational message
-    else:
-        history = get_last_messages(limit=1)
-        if history:
-            last_user_msg, _ = history[0]
-            response = f"Got it! (You last said: \"{last_user_msg}\") — Tell me more!"
-        else:
-            response = "Tell me something interesting!"
-
-    # Save this exchange so future memory lookups can find it
-    insert_chat(user_input, response)
-    return response
-
-
-# ─── Entry Point ──────────────────────────────────────────────────────────────
-if __name__ == "__main__":
-    create_table()
-    print("Chatbot ready. Type 'quit' to exit.\n")
-
-    while True:
-        user_input = input("You: ").strip()
-        if not user_input:
-            continue
-        if user_input.lower() in ("quit", "exit", "bye"):
-            print("Bot: Goodbye!")
-            break
-
-        reply = generate_response(user_input)
-        print(f"Bot: {reply}\n")
+    return "Not sure what to say to that. Ask me something like \"who was APJ Abdul Kalam\", or ask \"what did I say earlier?\""

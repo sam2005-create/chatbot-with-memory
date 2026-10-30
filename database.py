@@ -2,15 +2,13 @@ import sqlite3
 
 DB_NAME = "chat.db"
 
-# ─── Setup ────────────────────────────────────────────────────────────────────
+
 def get_connection():
-    """Opens a fresh connection for each operation — safe and simple."""
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row   # lets you access columns by name if needed
-    return conn
+    # a new connection per call keeps things simple for a CLI app
+    return sqlite3.connect(DB_NAME)
+
 
 def create_table():
-    """Creates the chats table if it doesn't already exist."""
     with get_connection() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS chats (
@@ -20,27 +18,21 @@ def create_table():
                 created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        conn.commit()
 
-# Auto-create table when this module is first imported
-create_table()
 
-# ─── Insert ───────────────────────────────────────────────────────────────────
-def insert_chat(user: str, bot: str) -> None:
-    """Saves one exchange to the database."""
+def insert_chat(user, bot):
     try:
         with get_connection() as conn:
             conn.execute(
                 "INSERT INTO chats (user_message, bot_response) VALUES (?, ?)",
                 (user, bot)
             )
-            conn.commit()
     except sqlite3.Error as e:
         print(f"[DB insert error] {e}")
 
-# ─── Fetch ────────────────────────────────────────────────────────────────────
-def get_last_messages(limit: int = 5) -> list[tuple]:
-    """Returns the last `limit` exchanges, newest first."""
+
+def get_last_messages(limit=5):
+    """Last `limit` exchanges as (user_message, bot_response), newest first."""
     try:
         with get_connection() as conn:
             cursor = conn.execute(
